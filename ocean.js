@@ -155,8 +155,9 @@
       if (underwater > 0.5) {
         float depth = 1.0 - uv.y;
         float source = (screen.x - 0.32) / (depth + 0.58);
-        float shafts = clouds(vec2(source * 8.0, time * 0.13));
-        float fine = noise(vec2(source * 74.0, time * 0.32));
+        float underwaterTime = time * 0.31;
+        float shafts = clouds(vec2(source * 8.0, underwaterTime * 0.13));
+        float fine = noise(vec2(source * 74.0, underwaterTime * 0.32));
         float light = exp(-depth * 3.2 - source * source * 1.45);
         vec3 water = mix(vec3(0.008, 0.054, 0.102), vec3(0.02, 0.31, 0.42), exp(-depth * 2.5));
         water += vec3(0.22, 0.56, 0.60) * light * (0.25 + shafts * shafts * (1.4 + fine));
@@ -164,7 +165,7 @@
         if (depth < 0.26) {
           float d = 0.32 - depth;
           vec2 pos = vec2(screen.x, 0.74) * 2.0 / d;
-          vec3 ripple = waves(pos, time * 0.27, 1.5 / (resolution.y * d * d));
+          vec3 ripple = waves(pos, underwaterTime * 0.27, 1.5 / (resolution.y * d * d));
           float shimmer = smoothstep(-0.09, 0.16, ripple.z + ripple.y * source);
           water += vec3(0.39, 0.68, 0.67) * (shimmer - 0.32) * light * (1.0 - smoothstep(0.0, 0.26, depth));
         }
