@@ -61,10 +61,12 @@
     uniform float scene;
     uniform float raftStart;
 
-    const float PI = 3.14159265359;
+    // Stable sub-pixel grain breaks up banding in dark gradients.
 
     float hash(vec2 p) {
-      return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+      vec3 q = fract(p.xyx * vec3(0.1031, 0.1030, 0.0973));
+      q += dot(q, q.yzx + 33.33);
+      return fract((q.x + q.y) * q.z);
     }
 
     float noise(vec2 p) {
@@ -92,51 +94,46 @@
       return -sqrt(d.x) * sign(d.y);
     }
 
-    float waveField(vec2 p, float t, float chaos) {
-      float height = 0.0;
-      float amplitude = 0.72;
-      float frequency = 0.48;
-      vec2 direction = normalize(vec2(0.82, 0.57));
-      mat2 rotate = mat2(0.80, -0.60, 0.60, 0.80);
-
-      for (int i = 0; i < 6; i++) {
-        float phase = dot(p, direction) * frequency + t * (0.72 + float(i) * 0.11);
-        float crest = sin(phase + sin(phase * 0.43) * 0.42);
-        height += crest * amplitude;
-        direction = rotate * direction;
-        frequency *= 1.82;
-        amplitude *= 0.51;
+    // Height and slope together. Bend shorter ripples around the longer swells.
+    vec3 waves(vec2 p, float t, float footprint) {
+      vec3 field = vec3(0.0);
+      vec2 dir = vec2(0.48, 0.88);
+      float k = 0.95;
+      float weight = 0.095;
+      for (int i = 0; i < 13; i++) {
+        float phase = dot(dir, p) * k + t * sqrt(9.81 * k) + float(i) * 13.7;
+        float crest = exp(sin(phase) - 1.0);
+        float slope = crest * cos(phase);
+        float filterWeight = 1.0 - smoothstep(0.45, 2.4, footprint * k);
+        field += filterWeight * weight * vec3((crest - 0.466) / k, dir * slope);
+        p -= dir * slope * (0.72 / k);
+        dir = mat2(-0.737, 0.676, -0.676, -0.737) * dir;
+        weight *= 0.942;
+        k *= 1.59;
       }
-
-      float crossed = sin(p.x * 1.18 - p.y * 0.74 + t * 1.7);
-      crossed += sin(p.x * 2.1 + p.y * 1.45 - t * 1.2) * 0.45;
-      height += crossed * 0.24 * chaos;
-      return height;
+      return field;
     }
 
-    vec3 skyColor(vec3 ray, float warmth, float sunrise) {
-      float elevation = clamp(ray.y * 0.5 + 0.5, 0.0, 1.0);
-      vec3 coolHorizon = vec3(0.34, 0.49, 0.57);
-      vec3 dawnHorizon = vec3(0.86, 0.31, 0.12);
-      vec3 warmHorizon = vec3(0.72, 0.84, 0.88);
-      vec3 horizon = mix(coolHorizon, dawnHorizon, sunrise);
-      horizon = mix(horizon, warmHorizon, warmth);
+    float clouds(vec2 p) {
+      float density = 0.0;
+      float weight = 0.53;
+      for (int i = 0; i < 5; i++) {
+        density += noise(p) * weight;
+        p = mat2(1.62, 1.23, -1.23, 1.62) * p + 12.3;
+        weight *= 0.5;
+      }
+      return density;
+    }
 
-      vec3 coolZenith = vec3(0.055, 0.14, 0.21);
-      vec3 dawnZenith = vec3(0.17, 0.105, 0.085);
-      vec3 warmZenith = vec3(0.30, 0.52, 0.70);
-      vec3 zenith = mix(coolZenith, dawnZenith, sunrise);
-      zenith = mix(zenith, warmZenith, warmth);
-      vec3 color = mix(horizon, zenith, pow(elevation, 0.66));
-
-      // Slightly below horizon so sunrise feels partially submerged.
-      vec3 sunDirection = normalize(vec3(0.55, mix(-0.032, 0.34, warmth), 0.84));
-      float sun = max(dot(ray, sunDirection), 0.0);
-      float disk = pow(sun, mix(1450.0, 900.0, warmth));
-      float glow = pow(sun, 62.0);
-      color += mix(vec3(1.0, 0.57, 0.28), vec3(1.0, 0.85, 0.35), warmth) * disk * (sunrise * 4.0 + warmth * 3.0);
-      color += mix(vec3(1.0, 0.34, 0.12), vec3(1.0, 0.82, 0.42), warmth) * glow * (sunrise * 0.42 + warmth * 0.30);
-      return color;
+    vec3 skyColor(vec3 ray, vec3 sun, float dawn, float day) {
+      float y = max(ray.y, 0.0);
+      float angle = length(ray - sun);
+      vec3 horizon = mix(vec3(0.61, 0.72, 0.79), vec3(1.0, 0.56, 0.32), dawn);
+      vec3 zenith = mix(vec3(0.08, 0.20, 0.32), vec3(0.16, 0.21, 0.34), dawn);
+      zenith += day * vec3(0.09, 0.22, 0.34);
+      vec3 sky = mix(zenith, horizon, exp(-y * 6.0));
+      sky += vec3(1.0, 0.57, 0.21) * dawn * exp(-angle * 4.0) * 0.65;
+      return sky;
     }
 
     void main() {
@@ -148,118 +145,91 @@
       float tangle = smoothstep(2.35, 2.95, scene) * (1.0 - smoothstep(3.25, 3.85, scene));
       float calm = smoothstep(3.25, 4.0, scene);
       float sunrise = 1.0 - smoothstep(0.28, 0.92, scene);
-      float warmth = calm;
-
-      float horizon = mix(0.565, 0.61, deep) - calm * 0.035;
-      float belowHorizon = horizon - uv.y;
-      vec3 viewRay = normalize(vec3(screen.x * 1.22, uv.y - horizon, 0.92));
-      vec3 sky = skyColor(viewRay, warmth, sunrise);
-
-      // Deep scene: camera below surface, with refracted shafts and suspended light.
+      float grain = (hash(gl_FragCoord.xy) - 0.5) / 255.0;
       float underwater = smoothstep(0.52, 0.88, scene) * (1.0 - smoothstep(1.18, 1.55, scene));
       if (underwater > 0.5) {
         float depth = 1.0 - uv.y;
-        vec3 underColor = mix(vec3(0.012, 0.095, 0.16), vec3(0.018, 0.24, 0.34), pow(uv.y, 1.25));
-
-        float surfaceWarp = noise(vec2(uv.x * 8.0 + time * 0.08, time * 0.13));
-        surfaceWarp += noise(vec2(uv.x * 19.0 - time * 0.12, time * 0.09)) * 0.45;
-        float surface = smoothstep(0.83, 1.0, uv.y + surfaceWarp * 0.055);
-        underColor += vec3(0.22, 0.62, 0.72) * surface * 0.34;
-
-        float rays = 0.0;
-        for (int i = 0; i < 6; i++) {
-          float fi = float(i);
-          float origin = -0.18 + fi * 0.29 + sin(time * 0.11 + fi * 2.3) * 0.06;
-          float slope = -0.24 + fi * 0.082;
-          float center = origin + (1.0 - uv.y) * slope;
-          float width = 0.018 + depth * (0.045 + fi * 0.004);
-          float beam = exp(-pow((uv.x - center) / width, 2.0));
-          beam *= 0.58 + 0.42 * sin(time * 0.45 + fi * 1.7 + uv.y * 3.0);
-          rays += beam;
+        float source = (screen.x - 0.32) / (depth + 0.58);
+        float shafts = clouds(vec2(source * 8.0, time * 0.13));
+        float fine = noise(vec2(source * 74.0, time * 0.32));
+        float light = exp(-depth * 3.2 - source * source * 1.45);
+        vec3 water = mix(vec3(0.008, 0.054, 0.102), vec3(0.02, 0.31, 0.42), exp(-depth * 2.5));
+        water += vec3(0.22, 0.56, 0.60) * light * (0.25 + shafts * shafts * (1.4 + fine));
+        // Look up through the underside of the wind-rippled surface.
+        if (depth < 0.26) {
+          float d = 0.32 - depth;
+          vec2 pos = vec2(screen.x, 0.74) * 2.0 / d;
+          vec3 ripple = waves(pos, time * 0.42, 1.5 / (resolution.y * d * d));
+          float shimmer = smoothstep(-0.09, 0.16, ripple.z + ripple.y * source);
+          water += vec3(0.39, 0.68, 0.67) * (shimmer - 0.32) * light * (1.0 - smoothstep(0.0, 0.26, depth));
         }
-        rays *= smoothstep(0.04, 0.98, uv.y) * smoothstep(1.05, 0.28, depth);
-        underColor += vec3(0.28, 0.69, 0.76) * rays * 0.26;
-
-        vec2 causticUV = vec2(uv.x * 11.0, uv.y * 7.0);
-        float caustic = abs(sin(causticUV.x + noise(causticUV + time * 0.12) * 5.0));
-        caustic *= abs(sin(causticUV.y * 1.3 - noise(causticUV * 0.7 - time * 0.1) * 4.0));
-        caustic = pow(caustic, 7.0) * smoothstep(0.35, 1.0, uv.y);
-        underColor += vec3(0.16, 0.52, 0.58) * caustic * 0.13;
-
-
-        float underVignette = 1.0 - dot(screen, screen) * 0.3;
-        gl_FragColor = vec4(underColor * underVignette, 1.0);
+        gl_FragColor = vec4(water + grain, 1.0);
         return;
       }
 
+      float horizon = mix(0.565, 0.61, deep) - calm * 0.035;
+      float belowHorizon = horizon - uv.y;
+      vec3 viewRay = normalize(vec3(screen.x, -belowHorizon, 0.92));
+      vec3 sun = normalize(vec3(min(0.48, 0.31 * resolution.x / resolution.y), mix(0.042, 0.255, calm), 0.92));
+      vec3 sunlight = mix(vec3(1.0, 0.68, 0.36), vec3(1.0, 0.95, 0.82), calm) * (sunrise + calm);
       if (belowHorizon <= 0.0) {
-        gl_FragColor = vec4(sky, 1.0);
+        vec3 sky = skyColor(viewRay, sun, sunrise, calm);
+        float angle = length(viewRay - sun);
+        vec2 p = viewRay.xz / (viewRay.y + 0.055) * vec2(0.75, 1.25);
+        p.x += time * 0.012;
+        float density = clouds(p);
+        float cover = smoothstep(0.43, 0.72, density) * smoothstep(0.0, 0.055, viewRay.y);
+        vec3 cloud = mix(vec3(0.89, 0.91, 0.94), vec3(0.48, 0.28, 0.31), sunrise);
+        cloud += sunlight * exp(-angle * 3.5) * (1.2 - density);
+        sky = mix(sky, cloud, cover * 0.82);
+        float disk = 1.0 - smoothstep(0.017, 0.019, angle);
+        sky += sunlight * (disk * 2.0 + 0.46 * exp(-angle * 15.0) + 0.48 * exp(-angle * 55.0)) * (1.0 - cover * 0.68);
+        gl_FragColor = vec4(sky + grain, 1.0);
         return;
       }
 
-      float distanceToHorizon = 1.0 / max(belowHorizon, 0.014);
-      float speed = mix(0.35, 1.15, fast) * mix(1.0, 0.42, calm);
-      float waveTime = time * speed;
-      vec2 world = vec2(screen.x * distanceToHorizon * 2.15, distanceToHorizon * 0.92 + waveTime);
-      float chaos = fast * 0.52 + tangle * 1.15;
-      float amplitude = mix(0.72, 1.18, deep + fast * 0.35) * mix(1.0, 0.48, calm);
-
-      float epsilon = 0.055 + distanceToHorizon * 0.0015;
-      float height = waveField(world, waveTime, chaos) * amplitude;
-      float heightX = waveField(world + vec2(epsilon, 0.0), waveTime, chaos) * amplitude;
-      float heightZ = waveField(world + vec2(0.0, epsilon), waveTime, chaos) * amplitude;
-      vec3 normal = normalize(vec3(-(heightX - height) / epsilon, 2.25, -(heightZ - height) / epsilon));
-
+      float distanceToHorizon = 2.4 / max(belowHorizon, 0.007);
+      float waveTime = time * mix(0.46, 0.85, fast) * mix(1.0, 0.43, calm);
+      float amplitude = 1.0 + fast * 0.35 + tangle * 0.55 - calm * 0.65;
+      vec2 world = vec2(screen.x, 0.92) * distanceToHorizon;
+      float footprint = distanceToHorizon * distanceToHorizon / (2.4 * resolution.y);
+      vec3 field = waves(world, waveTime, footprint) * amplitude;
+      float height = field.x;
+      vec3 normal = normalize(vec3(-field.y, 1.0, -field.z));
       vec3 reflectedRay = reflect(viewRay, normal);
-      vec3 reflection = skyColor(reflectedRay, warmth, sunrise);
-      vec3 deepWater = mix(vec3(0.012, 0.13, 0.22), vec3(0.045, 0.30, 0.42), calm);
-      vec3 shallowWater = mix(vec3(0.025, 0.34, 0.49), vec3(0.17, 0.55, 0.62), calm);
+      reflectedRay.y = abs(reflectedRay.y);
+      vec3 reflection = skyColor(reflectedRay, sun, sunrise, calm);
       float facing = clamp(dot(-viewRay, normal), 0.0, 1.0);
-      float fresnel = 0.04 + 0.96 * pow(1.0 - facing, 5.0);
-      vec3 water = mix(deepWater, shallowWater, clamp(facing * 0.8 + height * 0.06, 0.0, 1.0));
-      vec3 color = mix(water, reflection, fresnel * 0.82 + 0.08);
-
-      vec3 lightDirection = normalize(vec3(0.62, 0.55, 0.52));
-      vec3 halfVector = normalize(lightDirection - viewRay);
-      float specular = pow(max(dot(normal, halfVector), 0.0), mix(115.0, 210.0, calm));
-      color += mix(vec3(1.0, 0.68, 0.48), vec3(1.0, 0.98, 0.92), warmth) * specular * (0.46 + warmth * 0.9);
-
-      float crest = smoothstep(0.72, 1.26, height) * (0.52 + fast * 0.48);
-      float foamNoise = noise(world * 2.8 + waveTime * 0.3);
-      float foam = crest * smoothstep(0.38, 0.83, foamNoise) * (1.0 - smoothstep(45.0, 75.0, distanceToHorizon));
-      color = mix(color, vec3(0.76, 0.83, 0.79), foam * 0.46);
-
-      float currentGlint = pow(max(0.0, sin(world.y * 1.7 + noise(world * 0.25) * 5.0)), 18.0) * fast;
-      color += vec3(0.22, 0.48, 0.51) * currentGlint * 0.18;
-
-      float tangledHighlight = pow(abs(sin(world.x * 1.4 + height) * sin(world.y * 1.1 - height)), 18.0);
-      color += vec3(0.72, 0.24, 0.12) * tangledHighlight * tangle * 0.22;
-
-      // Fade sub-pixel wave detail near horizon where perspective otherwise aliases.
-      float farWater = smoothstep(24.0, 68.0, distanceToHorizon);
-      vec3 horizonWater = mix(deepWater, skyColor(vec3(viewRay.x, 0.008, viewRay.z), warmth, sunrise), 0.58);
-      color = mix(color, horizonWater, farWater * 0.58);
-
-      float horizonBlend = smoothstep(0.0, 0.024, belowHorizon);
-      color = mix(skyColor(vec3(viewRay.x, 0.008, viewRay.z), warmth, sunrise), color, horizonBlend);
+      float fresnel = 0.025 + 0.975 * pow(1.0 - facing, 5.0);
+      vec3 water = mix(vec3(0.01, 0.11, 0.16), vec3(0.015, 0.29, 0.36), calm);
+      water += vec3(0.02, 0.16, 0.17) * smoothstep(-0.06, 0.12, height) * (0.55 + calm);
+      vec3 color = sqrt(mix(water * water, reflection * reflection, fresnel));
+      float angle = length(reflectedRay - sun);
+      float roughness = 0.023 + 0.055 * smoothstep(0.02, 1.8, footprint);
+      float glint = exp(-angle * angle / (roughness * roughness));
+      // Distant unresolved highlights spread out and lose intensity.
+      float sparkle = glint * 1.65 * (0.023 / roughness);
+      color += sunlight * (sparkle + 0.24 * exp(-angle * 13.0)) * (0.42 + fresnel) * smoothstep(0.0, 0.065, belowHorizon);
+      vec3 haze = skyColor(vec3(viewRay.x, 0.0, viewRay.z), sun, sunrise, calm);
+      color = mix(color, haze, 0.62 * exp(-belowHorizon * 65.0));
       float raftAmt = calm;
       if (raftAmt > 0.02) {
-        float sailMix = raftStart < 0.0 ? 0.0 : fract((time - raftStart) / 26.0);
-        float rs = 1.0;
+        float sailMix = raftStart < 0.0 ? 0.73 : fract((time - raftStart) / 26.0);
+        float aspect = resolution.x / resolution.y;
         float rx = mix(-0.08, 1.08, sailMix);
         float ry = horizon - 0.16;
-        float hb = waveField(vec2(2.7, waveTime * 0.9 + 4.0), waveTime, 0.0);
-        float hb2 = waveField(vec2(3.0, waveTime * 0.9 + 4.2), waveTime, 0.0);
-        vec2 q = uv - vec2(rx, ry + hb * 0.014 * rs);
-        q.x *= resolution.x / resolution.y;
-        float tilt = (hb2 - hb) * 0.45;
+        vec3 swell = waves(vec2((rx - 0.5) * resolution.x / resolution.y, 0.92) * 15.0, waveTime, 0.15);
+        float hb = swell.x * 5.0;
+        vec2 wq = uv - vec2(rx, ry + hb * 0.014);
+        wq.x *= aspect;
+        vec2 q = wq;
+        float tilt = swell.y * 0.7;
         q = mat2(cos(tilt), -sin(tilt), sin(tilt), cos(tilt)) * q;
-        q /= rs;
-        vec2 wq = uv - vec2(rx, ry);
-        wq.x *= resolution.x / resolution.y;
         float behind = -wq.x;
-        float wakeWidth = 0.006 + behind * 0.16;
-        float wake = exp(-pow((wq.y + 0.012) / wakeWidth, 2.0)) * smoothstep(0.0, 0.03, behind) * exp(-behind * 5.5);
+        float wakeY = (wq.y + 0.012) / (0.006 + max(behind, 0.0) * 0.16);
+        float wake = exp(-wakeY * wakeY) * smoothstep(0.0, 0.03, behind) * exp(-behind * 5.5);
+        vec2 shadow = (q + vec2(0.0, 0.012 + field.z * 0.04)) / vec2(0.05, 0.012);
+        color *= 1.0 - 0.6 * exp(-dot(shadow, shadow));
         wake *= 0.55 + 0.45 * noise(vec2(wq.x * 34.0 - time * 1.6, wq.y * 90.0));
         float bow = exp(-dot(wq - vec2(0.055, -0.012), wq - vec2(0.055, -0.012)) * 9000.0) * (0.5 + 0.5 * sin(time * 6.0));
         color = mix(color, vec3(0.88, 0.94, 0.93), clamp(wake * 0.5 + bow * 0.35, 0.0, 1.0) * raftAmt);
@@ -268,17 +238,15 @@
         float dHull = min(dHullA, dHullB);
         float dPeak = sdTriangle(q, vec2(-0.03, 0.02), vec2(0.03, 0.02), vec2(0.0, 0.068));
         float aa = 0.0022;
-        float hullM = smoothstep(aa, -aa, dHull) * raftAmt;
-        float peakM = smoothstep(aa, -aa, dPeak) * raftAmt;
+        float hullM = (1.0 - smoothstep(-aa, aa, dHull)) * raftAmt;
+        float peakM = (1.0 - smoothstep(-aa, aa, dPeak)) * raftAmt;
 
         vec3 peakCol = mix(vec3(0.99, 0.97, 0.93), vec3(0.84, 0.81, 0.74), smoothstep(-0.003, 0.003, q.x));
         color = mix(color, peakCol, peakM);
-        vec3 hullCol = mix(vec3(0.94, 0.91, 0.85), vec3(0.8, 0.77, 0.71), smoothstep(0.02, -0.012, q.y));
+        vec3 hullCol = mix(vec3(0.94, 0.91, 0.85), vec3(0.8, 0.77, 0.71), 1.0 - smoothstep(-0.012, 0.02, q.y));
         color = mix(color, hullCol, hullM);
       }
-      float vignette = 1.0 - dot(screen, screen) * 0.22;
-      color *= vignette;
-      gl_FragColor = vec4(color, 1.0);
+      gl_FragColor = vec4(color + grain, 1.0);
     }
   `;
 
@@ -327,10 +295,12 @@
     gl.uniform2f(resolution, canvas.width, canvas.height);
     gl.uniform1f(time, reduced ? 12 : (now - started) / 1000);
     gl.uniform1f(scene, current);
-    gl.uniform1f(raftStart, raftT);
+    gl.uniform1f(raftStart, reduced ? -1 : raftT);
     gl.drawArrays(gl.TRIANGLES, 0, 6);
     if (!reduced) requestAnimationFrame(draw);
   }
 
-  addEventListener('resize', resize);
+  addEventListener('resize', () => {
+    if (reduced) draw(performance.now());
+  });
 })();
