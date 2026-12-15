@@ -175,7 +175,7 @@
       float horizon = mix(0.565, 0.61, deep) - calm * 0.035;
       float belowHorizon = horizon - uv.y;
       vec3 viewRay = normalize(vec3(screen.x, -belowHorizon, 0.92));
-      vec3 sun = normalize(vec3(min(0.48, 0.31 * resolution.x / resolution.y), mix(0.042, 0.255, calm), 0.92));
+      vec3 sun = normalize(vec3(min(0.48, 0.31 * resolution.x / resolution.y), mix(0.042, 0.255, calm) - 0.021 * sunrise, 0.92));
       vec3 sunlight = mix(vec3(1.0, 0.68, 0.36), vec3(1.0, 0.95, 0.82), calm) * (sunrise + calm);
       if (belowHorizon <= 0.0) {
         vec3 sky = skyColor(viewRay, sun, sunrise, calm);
@@ -194,7 +194,7 @@
       }
 
       float distanceToHorizon = 2.4 / max(belowHorizon, 0.007);
-      float waveTime = time * mix(0.27, 0.48, fast) * mix(1.0, 0.34, calm);
+      float waveTime = time * mix(0.27, 0.48, fast) * mix(1.0, 0.34, calm) * (1.0 - 0.69 * sunrise);
       float amplitude = 0.60 + fast * 0.25 + tangle * 0.55 - calm * 0.46;
       vec2 world = vec2(screen.x, 0.92) * distanceToHorizon;
       float footprint = distanceToHorizon * distanceToHorizon / (2.4 * resolution.y);
