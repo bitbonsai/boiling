@@ -94,6 +94,11 @@
       return -sqrt(d.x) * sign(d.y);
     }
 
+    float fold(vec2 p, vec2 a, vec2 b, vec2 c) {
+      float aa = 0.85 / resolution.y;
+      return 1.0 - smoothstep(-aa, aa, sdTriangle(p, a, b, c));
+    }
+
     // Height and slope together. Bend shorter ripples around the longer swells.
     vec3 waves(vec2 p, float t, float footprint) {
       vec3 field = vec3(0.0);
@@ -159,7 +164,7 @@
         if (depth < 0.26) {
           float d = 0.32 - depth;
           vec2 pos = vec2(screen.x, 0.74) * 2.0 / d;
-          vec3 ripple = waves(pos, time * 0.42, 1.5 / (resolution.y * d * d));
+          vec3 ripple = waves(pos, time * 0.27, 1.5 / (resolution.y * d * d));
           float shimmer = smoothstep(-0.09, 0.16, ripple.z + ripple.y * source);
           water += vec3(0.39, 0.68, 0.67) * (shimmer - 0.32) * light * (1.0 - smoothstep(0.0, 0.26, depth));
         }
@@ -189,11 +194,34 @@
       }
 
       float distanceToHorizon = 2.4 / max(belowHorizon, 0.007);
-      float waveTime = time * mix(0.46, 0.85, fast) * mix(1.0, 0.43, calm);
-      float amplitude = 1.0 + fast * 0.35 + tangle * 0.55 - calm * 0.65;
+      float waveTime = time * mix(0.27, 0.48, fast) * mix(1.0, 0.34, calm);
+      float amplitude = 0.60 + fast * 0.25 + tangle * 0.55 - calm * 0.46;
       vec2 world = vec2(screen.x, 0.92) * distanceToHorizon;
       float footprint = distanceToHorizon * distanceToHorizon / (2.4 * resolution.y);
       vec3 field = waves(world, waveTime, footprint) * amplitude;
+      vec2 boat = vec2(0.0);
+      float tilt = 0.0;
+      float wake = 0.0;
+      if (calm > 0.02) {
+        float progress = raftStart < 0.0 ? 0.73 : fract((time - raftStart) / 38.0);
+        float rx = mix(-0.11, 1.11, progress);
+        float waterline = 0.265;
+        float scale = 2.4 / (horizon - waterline);
+        float center = (rx - 0.5) * resolution.x / resolution.y;
+        // Sample both ends so the hull rides the swell without following every ripple.
+        float aft = waves(vec2(center - 0.05, 0.92) * scale, waveTime, 0.16).x;
+        float fore = waves(vec2(center + 0.05, 0.92) * scale, waveTime, 0.16).x;
+        tilt = (fore - aft) * 0.88;
+        boat = vec2(screen.x - center, uv.y - waterline - (aft + fore) * 0.044);
+
+        // Two trains of diverging ripples disturb the reflected sky behind the bow.
+        float trail = 0.058 - boat.x;
+        float spread = abs(boat.y + field.z * 0.046) - trail * 0.145;
+        float band = spread / (0.008 + max(trail, 0.0) * 0.045);
+        float envelope = exp(-band * band - max(trail, 0.0) * 5.0) * smoothstep(-0.012, 0.024, trail);
+        wake = envelope * cos(spread * 510.0 + trail * 19.0);
+        field.yz += vec2(0.014, 0.065 * sign(boat.y)) * wake;
+      }
       float height = field.x;
       vec3 normal = normalize(vec3(-field.y, 1.0, -field.z));
       vec3 reflectedRay = reflect(viewRay, normal);
@@ -212,39 +240,40 @@
       color += sunlight * (sparkle + 0.24 * exp(-angle * 13.0)) * (0.42 + fresnel) * smoothstep(0.0, 0.065, belowHorizon);
       vec3 haze = skyColor(vec3(viewRay.x, 0.0, viewRay.z), sun, sunrise, calm);
       color = mix(color, haze, 0.62 * exp(-belowHorizon * 65.0));
-      float raftAmt = calm;
-      if (raftAmt > 0.02) {
-        float sailMix = raftStart < 0.0 ? 0.73 : fract((time - raftStart) / 26.0);
-        float aspect = resolution.x / resolution.y;
-        float rx = mix(-0.08, 1.08, sailMix);
-        float ry = horizon - 0.16;
-        vec3 swell = waves(vec2((rx - 0.5) * resolution.x / resolution.y, 0.92) * 15.0, waveTime, 0.15);
-        float hb = swell.x * 5.0;
-        vec2 wq = uv - vec2(rx, ry + hb * 0.014);
-        wq.x *= aspect;
-        vec2 q = wq;
-        float tilt = swell.y * 0.7;
-        q = mat2(cos(tilt), -sin(tilt), sin(tilt), cos(tilt)) * q;
-        float behind = -wq.x;
-        float wakeY = (wq.y + 0.012) / (0.006 + max(behind, 0.0) * 0.16);
-        float wake = exp(-wakeY * wakeY) * smoothstep(0.0, 0.03, behind) * exp(-behind * 5.5);
-        vec2 shadow = (q + vec2(0.0, 0.012 + field.z * 0.04)) / vec2(0.05, 0.012);
-        color *= 1.0 - 0.6 * exp(-dot(shadow, shadow));
-        wake *= 0.55 + 0.45 * noise(vec2(wq.x * 34.0 - time * 1.6, wq.y * 90.0));
-        float bow = exp(-dot(wq - vec2(0.055, -0.012), wq - vec2(0.055, -0.012)) * 9000.0) * (0.5 + 0.5 * sin(time * 6.0));
-        color = mix(color, vec3(0.88, 0.94, 0.93), clamp(wake * 0.5 + bow * 0.35, 0.0, 1.0) * raftAmt);
-        float dHullA = sdTriangle(q, vec2(-0.062, 0.02), vec2(0.062, 0.02), vec2(0.034, -0.012));
-        float dHullB = sdTriangle(q, vec2(-0.062, 0.02), vec2(0.034, -0.012), vec2(-0.034, -0.012));
-        float dHull = min(dHullA, dHullB);
-        float dPeak = sdTriangle(q, vec2(-0.03, 0.02), vec2(0.03, 0.02), vec2(0.0, 0.068));
-        float aa = 0.0022;
-        float hullM = (1.0 - smoothstep(-aa, aa, dHull)) * raftAmt;
-        float peakM = (1.0 - smoothstep(-aa, aa, dPeak)) * raftAmt;
+      if (calm > 0.02) {
+        color += vec3(0.32, 0.45, 0.46) * max(wake, 0.0) * 0.32;
+        if (abs(boat.x) < 0.13 && abs(boat.y) < 0.14) {
+          // Clip the paper at the moving waterline, then reflect from that same edge.
+          float edge = boat.y - field.z * 0.052 - wake * 0.002 - 0.004;
+          vec2 shadow = vec2((boat.x + 0.006) / 0.068, edge / 0.012);
+          color *= 1.0 - 0.78 * exp(-dot(shadow, shadow));
+          bool mirror = edge < 0.0;
+          vec2 q = boat;
+          if (mirror) {
+            q.y -= 2.45 * edge;
+            q += field.yz * vec2(0.42, 0.83) * smoothstep(0.0, 0.035, -edge);
+          }
+          q = mat2(cos(tilt), -sin(tilt), sin(tilt), cos(tilt)) * q;
 
-        vec3 peakCol = mix(vec3(0.99, 0.97, 0.93), vec3(0.84, 0.81, 0.74), smoothstep(-0.003, 0.003, q.x));
-        color = mix(color, peakCol, peakM);
-        vec3 hullCol = mix(vec3(0.94, 0.91, 0.85), vec3(0.8, 0.77, 0.71), 1.0 - smoothstep(-0.012, 0.02, q.y));
-        color = mix(color, hullCol, hullM);
+          vec2 stern = vec2(-0.092, 0.047);
+          vec2 bow = vec2(0.096, 0.056);
+          vec2 left = vec2(-0.052, -0.003);
+          vec2 right = vec2(0.054, -0.003);
+          vec2 peak = vec2(-0.011, 0.099);
+          vec2 seam = vec2(0.009, 0.019);
+          vec3 paper = mix(color, vec3(0.45, 0.36, 0.27), fold(q, stern, bow, seam));
+          paper = mix(paper, vec3(0.78, 0.72, 0.64), fold(q, left, right, peak));
+          paper = mix(paper, vec3(1.0, 0.98, 0.90), fold(q, peak, vec2(0.001, 0.012), right));
+          paper = mix(paper, vec3(0.66, 0.58, 0.49), fold(q, left, right, seam));
+          vec3 cream = mix(vec3(0.79, 0.73, 0.64), vec3(1.0, 0.98, 0.92), smoothstep(0.0, 0.035, q.y));
+          paper = mix(paper, cream * 0.92, fold(q, stern, left, right));
+          paper = mix(paper, cream * 0.76, fold(q, bow, right, left));
+          paper = mix(paper, cream, fold(q, bow, right, vec2(-0.039, 0.001)));
+          float opacity = mirror ? 0.40 * (1.0 - smoothstep(0.0, 0.074, -edge)) : 1.0;
+          color = mix(color, paper, opacity * calm);
+          float rim = 1.0 - smoothstep(0.0, 0.0024, abs(edge + 0.001));
+          color += vec3(0.56, 0.76, 0.78) * rim * (1.0 - smoothstep(0.048, 0.065, abs(boat.x))) * (0.34 + 0.24 * wake);
+        }
       }
       gl_FragColor = vec4(color + grain, 1.0);
     }
